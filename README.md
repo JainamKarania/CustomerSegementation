@@ -1,46 +1,61 @@
-# Customer Churn Prediction
+# Customer Segmentation
 
-**Type:** Binary Classification (Imbalanced)
+**Type:** Unsupervised Learning — Clustering
 **Status:** ✅ Done
 
 ## Problem
-Predict which telecom customers will churn, using demographic, account, and service-usage features.
-
-## Dataset
-Kaggle Telco Customer Churn — https://www.kaggle.com/datasets/blastchar/telco-customer-churn
-(`WA_Fn-UseC_-Telco-Customer-Churn.csv` — not included in this repo; download separately and place in the project folder to run the notebook)
+Segment mall customers into meaningful groups using demographic and spending behavior — no target label; success is judged by cluster quality metrics and cross-algorithm agreement rather than accuracy.
 
 ## Models Tried
-Logistic Regression, Random Forest (default + tuned), XGBoost, Neural Network (Keras)
+K-Means, Hierarchical (Agglomerative, Ward linkage), DBSCAN
 
 ## Approach
-1. EDA + manual encoding of binary Yes/No columns; one-hot encoding for nominal categoricals (`InternetService`, `Contract`, `PaymentMethod`) — avoids implying false ordinal relationships that plain `LabelEncoder` would introduce.
-2. Caught a hidden data issue: `TotalCharges` is stored as a string with ~11 blank rows (new customers, 0 tenure) — dropped these rows and explicitly cast the column to numeric.
-3. Stratified train/test split (`stratify=y`) — Churn is imbalanced (~27% positive).
-4. Trained Logistic Regression, Random Forest, XGBoost, and a Keras Neural Network on the identical split, all with class-imbalance handling (`class_weight="balanced"` / `scale_pos_weight`).
-5. Evaluated all four with Accuracy, Precision, Recall, F1, and ROC-AUC — not just accuracy, since accuracy is misleading on imbalanced targets.
-6. Tuned Random Forest with `RandomizedSearchCV`, explicitly optimizing for **Recall** (not a generic score) since missing a real churner is costlier than a false alarm in this business context.
+1. Scaled `Age`, `Annual Income`, and `Spending Score` with `StandardScaler` — required since K-Means/DBSCAN use Euclidean distance directly, and Income's much larger numeric range would otherwise dominate the distance calculation.
+2. Chose `k` using both the Elbow Method (inertia) and Silhouette Score together, since inertia's "elbow" is often ambiguous alone.
+3. Fit K-Means (`k=5`) and Hierarchical Clustering (Ward linkage, same `k`) — used as independent cross-checks against each other, since they use fundamentally different mechanisms (centroid distance vs. variance-minimizing merges).
+4. Fit DBSCAN with an initial exploratory `eps=0.5`, then investigated its disagreement with the other two methods rigorously rather than dismissing it.
+5. Diagnosed a visually "mixed" K-Means cluster by checking whether a feature not shown in the 2D scatter plot (`Age`) explained the apparent overlap.
+6. Swept `eps` across a range, then used the principled k-distance graph method (not guesswork) to select `eps` properly.
+7. Directly measured per-cluster nearest-neighbor density to confirm *why* DBSCAN disagreed with K-Means/Hierarchical, rather than treating it as an unexplained result.
 
 ## Key Concepts I Can Explain
-Bagging vs boosting, OOB error, class imbalance handling (`class_weight`, `scale_pos_weight`), why accuracy is misleading on imbalanced data, precision-recall tradeoff, ROC-AUC vs F1 vs Recall (and when each is the right metric to optimize for), one-hot encoding vs label encoding for nominal features, RandomizedSearchCV vs GridSearchCV, early stopping for neural networks
+K-Means algorithm mechanics (centroid assignment/update loop), Elbow Method vs Silhouette Score and why to use both, Hierarchical clustering and dendrograms, Ward linkage, DBSCAN (`eps`/`min_samples`, density-based clustering, noise points), the k-distance graph method for principled `eps` selection, why DBSCAN assumes locally uniform density and what happens when that assumption breaks, clustering in more dimensions than you can visualize in a 2D scatter plot
 
 ## Results
 
-| Model | Accuracy | Precision | Recall | F1 | ROC-AUC |
-|---|---|---|---|---|---|
-| Logistic Regression | 0.7619 | 0.5344 | 0.8102 | **0.6440** | **0.8493** |
-| Random Forest (tuned for Recall) | 0.7377 | 0.5040 | **0.8342** | 0.6284 | 0.8392 |
-| Neural Network | 0.7512 | 0.5218 | 0.7674 | 0.6212 | 0.8418 |
-| XGBoost | 0.7576 | 0.5333 | 0.7059 | 0.6076 | 0.8366 |
-| Random Forest (default) | 0.7626 | 0.5463 | 0.6310 | 0.5856 | 0.8290 |
+**K-Means and Hierarchical Clustering both independently recovered the same 5-segment structure** (4 income/spending corner groups + 1 dense center group) — strong evidence of genuine underlying structure, not an artifact of either algorithm.
 
-**Key finding:** Logistic Regression — the simplest model tested — achieves the best overall balance (highest F1 and ROC-AUC), beating Random Forest, XGBoost, and a Neural Network. Random Forest, when explicitly tuned to maximize Recall (`max_depth=3`, `min_samples_leaf=3` — notably *shallower* trees than default), can exceed Logistic Regression's Recall (0.834 vs 0.810), but only by sacrificing Precision and Accuracy, both dropping to the lowest values across all five models. **Which model "wins" depends on the business objective:** minimizing missed churners favors the tuned Random Forest; best overall balance favors Logistic Regression.
+**DBSCAN could not recover this structure at any tested `eps`:**
 
-## Debugging Findings
+| eps | Clusters found | Noise points |
+|---|---|---|
+| 0.3 | 10 | 134 |
+| 0.4 | 6 | 98 |
+| 0.5 | 6 | 60 |
+| 0.6 | 2 | 28 |
+| 0.7 | 1 | 14 |
+| 0.8 | 1 | 6 |
 
-1. **Classification report heatmap bug:** originally plotted `df` (the raw dataset) instead of `rep` (the actual classification report) — ran without error, produced a meaningless heatmap. Same "right intention, wrong variable a few cells later" pattern as bugs found in the House Price and Titanic projects.
-2. **False ordinality from `LabelEncoder`:** `InternetService`, `Contract`, and `PaymentMethod` are nominal categories, but `LabelEncoder` assigned arbitrary integer order, silently implying relationships like "Fiber optic > DSL" that don't exist. Fixed with one-hot encoding.
-3. **Missing `stratify=y`** on an imbalanced target — added, consistent with the Titanic project's lesson.
-4. **Implicit dtype casting:** `TotalCharges` remained `object` dtype after filtering blank rows; `MinMaxScaler` happened to work anyway via sklearn's internal casting, but this was fragile, undocumented behavior — made explicit.
-5. **Neural network had no reproducibility, no imbalance handling, and no overfitting visibility:** no random seed, no `class_weight`, no validation tracking, no early stopping across 100 fixed epochs. Fixed by adding all four.
-6. **Bias-variance tradeoff observed directly in tree depth:** `RandomizedSearchCV` optimizing for Recall selected the *shallowest* available `max_depth` (3) — deeper/default trees were overfitting the majority class, suppressing Recall on the minority (churn) class. Same underlying mechanism as Ridge's `alpha` in the House Price project, just expressed through tree depth instead of a regularization penalty.
+The principled k-distance graph method (not guesswork) pointed to `eps≈0.7-0.8` — squarely in the range that collapses everything into a single cluster.
+
+**Root cause, confirmed numerically:**
+
+| K-Means Cluster | Size | Avg. Nearest-Neighbor Distance |
+|---|---|---|
+| 4 | 47 | 0.226 (densest) |
+| 1 | 54 | 0.265 |
+| 2 | 40 | 0.269 |
+| 3 | 39 | 0.356 |
+| 0 | 20 | 0.424 (sparsest) |
+
+## Key Finding
+
+DBSCAN's failure here is not a tuning mistake — it's a genuine, evidence-backed limitation. The dataset's true clusters have meaningfully different densities (roughly a 90% difference in average nearest-neighbor distance between the densest and sparsest true cluster), which violates DBSCAN's core assumption of a single, globally-applicable neighborhood radius. An `eps` tight enough to keep the sparse corner groups separate is too tight to hold the dense center group together; an `eps` loose enough for the center group bridges the gaps between every other group, collapsing everything into one cluster. This was confirmed through two independent lines of evidence — the principled k-distance method, and direct per-cluster density measurement — rather than accepted from the visual disagreement alone.
+
+**Next step if pursued further:** OPTICS (Ordering Points To Identify the Clustering Structure), a variable-density extension of DBSCAN designed specifically for this scenario.
+
+## Debugging / Investigation Findings
+
+1. **A visually "mixed" cluster wasn't a clustering error.** K-Means clustered on 3 features (`Age`, `Income`, `Spending Score`), but the 2D scatter plot only shows 2 of them — two points with similar Income/Spending but different Age can correctly land in different clusters while appearing to overlap in a 2D view. Confirmed by checking per-cluster Age distributions directly rather than assuming the plot told the whole story.
+2. **Didn't accept a single result at face value.** When the initial `eps=0.5` DBSCAN run disagreed with K-Means/Hierarchical, the investigation didn't stop at "DBSCAN is worse" — it moved to a principled parameter-selection method (k-distance graph), and when that still didn't resolve the disagreement, to direct numeric evidence (density measurement) to explain *why*.
+
